@@ -282,22 +282,7 @@ func (p *postgreSQLScraper) scrape(ctx context.Context) (pmetric.Metrics, error)
 	p.retrieveDBMetrics(ctx, listClient, databases, r, &errs)
 
 	for _, database := range databases {
-		dbClient, dbErr := p.clientFactory.getClient(ctx, database)
-		if dbErr != nil {
-			errs.add(dbErr)
-			p.logger.Error("Failed to initialize connection to postgres", zap.String("database", database), zap.Error(dbErr))
-			continue
-		}
-		defer dbClient.Close()
-		numTables := p.collectTables(ctx, now, dbClient, database, &errs)
-
-		// Must run before recordDatabase, whose emit attaches these
-		// data points to the per-database resource.
-		p.collectDatabaseLocks(ctx, now, dbClient, database, &errs)
-		p.recordDatabase(now, database, r, numTables)
-		p.collectIndexes(ctx, now, dbClient, database, &errs)
-		p.collectFunctions(ctx, now, dbClient, database, &errs)
-		p.collectVectorStats(ctx, now, dbClient, database, &errs)
+		p.scrapeDatabase(ctx, now, database, r, &errs)
 	}
 
 	p.mb.RecordPostgresqlDatabaseCountDataPoint(now, int64(len(databases)))
@@ -313,6 +298,47 @@ func (p *postgreSQLScraper) scrape(ctx context.Context) (pmetric.Metrics, error)
 	}
 	rb := p.setupLegacyResourceBuilder(p.mb.NewResourceBuilder(), "", "", "", "")
 	return p.mb.Emit(metadata.WithResource(rb.Emit())), errs.combine()
+}
+
+// scrapeDatabase collects the metrics that need a connection to the given database.
+// When database_timeout is set it bounds the work done here, so that a slow or blocked
+// database cannot use up the scrape timeout shared with the databases after it.
+func (p *postgreSQLScraper) scrapeDatabase(
+	ctx context.Context,
+	now pcommon.Timestamp,
+	database string,
+	r *dbRetrieval,
+	errs *errsMux,
+) {
+	dbCtx := ctx
+	if p.config.DatabaseTimeout > 0 {
+		var cancel context.CancelFunc
+		dbCtx, cancel = context.WithTimeout(ctx, p.config.DatabaseTimeout)
+		defer cancel()
+	}
+
+	dbClient, err := p.clientFactory.getClient(dbCtx, database)
+	if err != nil {
+		errs.add(err)
+		p.logger.Error("Failed to initialize connection to postgres", zap.String("database", database), zap.Error(err))
+		return
+	}
+	defer dbClient.Close()
+	numTables := p.collectTables(dbCtx, now, dbClient, database, errs)
+
+	// Must run before recordDatabase, whose emit attaches these
+	// data points to the per-database resource.
+	p.collectDatabaseLocks(dbCtx, now, dbClient, database, errs)
+	p.recordDatabase(now, database, r, numTables)
+	p.collectIndexes(dbCtx, now, dbClient, database, errs)
+	p.collectFunctions(dbCtx, now, dbClient, database, errs)
+	p.collectVectorStats(dbCtx, now, dbClient, database, errs)
+
+	// Only report database_timeout when it, and not the scrape timeout, ended the collection.
+	if ctx.Err() == nil && errors.Is(dbCtx.Err(), context.DeadlineExceeded) {
+		p.logger.Warn("Collection for the database exceeded database_timeout, its metrics may be incomplete",
+			zap.String("database", database), zap.Duration("database_timeout", p.config.DatabaseTimeout))
+	}
 }
 
 func (p *postgreSQLScraper) scrapeQuerySamples(ctx context.Context, maxRowsPerQuery int64) (plog.Logs, error) {

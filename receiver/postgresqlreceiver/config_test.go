@@ -132,6 +132,17 @@ func TestValidate(t *testing.T) {
 			},
 		},
 		{
+			desc: "negative database_timeout is a config error",
+			defaultConfigModifier: func(cfg *Config) {
+				cfg.Username = "otel"
+				cfg.Password = "otel"
+				cfg.DatabaseTimeout = -time.Second
+			},
+			expected: []error{
+				errors.New(errNegativeDBTimeout),
+			},
+		},
+		{
 			desc: "no error",
 			defaultConfigModifier: func(cfg *Config) {
 				cfg.Username = "otel"
@@ -226,6 +237,7 @@ func TestLoadConfig(t *testing.T) {
 		expected.ExcludeUsers = []string{"otel_monitor"}
 		expected.ConnectDatabase = "monitoring"
 		expected.ControllerConfig.CollectionInterval = 10 * time.Second
+		expected.DatabaseTimeout = 5 * time.Second
 		expected.ClientConfig = configtls.ClientConfig{
 			Insecure:           false,
 			InsecureSkipVerify: false,

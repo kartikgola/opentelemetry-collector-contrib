@@ -60,6 +60,11 @@ properties:
     type: string
   connection_pool:
     $ref: connection_pool
+  database_timeout:
+    description: DatabaseTimeout bounds the metrics collection of each single database
+      within a scrape. Zero leaves only the scrape timeout in place.
+    type: string
+    format: duration
   databases:
     type: array
     items:

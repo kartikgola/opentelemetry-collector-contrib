@@ -33,6 +33,7 @@ const (
 	// #nosec G101 - not hardcoded credentials
 	ErrPasswordAndDBAuth    = "invalid config: set either 'password' or 'db_auth', not both"
 	ErrEmptyConnectDatabase = "invalid config: 'connect_database' cannot be empty"
+	errNegativeDBTimeout    = "invalid config: 'database_timeout' cannot be negative"
 )
 
 // db.server.query_plan is collected as part of top query collection, so on its own it reports nothing.
@@ -71,7 +72,10 @@ type Config struct {
 	// ConnectDatabase is the connection target for cluster-wide queries.
 	// Defaults to "postgres" (see createDefaultConfig). Independent of
 	// Databases (the reporting scope).
-	ConnectDatabase       string                        `mapstructure:"connect_database"`
+	ConnectDatabase string `mapstructure:"connect_database"`
+	// DatabaseTimeout bounds the metrics collection of each single database within
+	// a scrape. Zero leaves only the scrape timeout in place.
+	DatabaseTimeout       time.Duration                 `mapstructure:"database_timeout"`
 	AddrConfig            confignet.AddrConfig          `mapstructure:",squash"`       // provides Endpoint and Transport
 	ClientConfig          configtls.ClientConfig        `mapstructure:"tls,omitempty"` // provides SSL details
 	ConnectionPool        ConnectionPool                `mapstructure:"connection_pool,omitempty"`
@@ -105,6 +109,10 @@ func (cfg *Config) Validate() error {
 	// instead of this receiver's documented default.
 	if strings.TrimSpace(cfg.ConnectDatabase) == "" {
 		err = multierr.Append(err, errors.New(ErrEmptyConnectDatabase))
+	}
+
+	if cfg.DatabaseTimeout < 0 {
+		err = multierr.Append(err, errors.New(errNegativeDBTimeout))
 	}
 
 	// Credential source precedence (R12): a static password and a db_auth block
